@@ -70,7 +70,12 @@ Executor::Executor() {
 
 #if DEBUGMODE == 0
   // if we are not in DEBUGMODE this will instead be inlined in Executor::ExecuteCodePage()
+#if defined(RISCV)
+  // RISC-V also needs SIGBUS for memory alignment issues
+  std::array<int, 5> signals_to_handle = {SIGSEGV, SIGILL, SIGFPE, SIGTRAP, SIGBUS};
+#else
   std::array<int, 4> signals_to_handle = {SIGSEGV, SIGILL, SIGFPE, SIGTRAP};
+#endif
   // register fault handler
   RegisterFaultHandler<signals_to_handle.size()>(signals_to_handle);
 #endif
@@ -79,7 +84,11 @@ Executor::Executor() {
 Executor::~Executor() {
 #if DEBUGMODE == 0
   // if we are not in DEBUGMODE this will instead be inlined in Executor::ExecuteCodePage()
+#if defined(RISCV)
+  std::array<int, 5> signals_to_handle = {SIGSEGV, SIGILL, SIGFPE, SIGTRAP, SIGBUS};
+#else
   std::array<int, 4> signals_to_handle = {SIGSEGV, SIGILL, SIGFPE, SIGTRAP};
+#endif
   UnregisterFaultHandler<signals_to_handle.size()>(signals_to_handle);
 #endif
 }
@@ -303,17 +312,6 @@ void Executor::CreateSpeculativeTriggerTestrunCode(int codepage_no,
                                                    const byte_array& trigger_sequence,
                                                    const byte_array& reset_sequence,
                                                    int reset_executions_amount) {
-  // call rel32
-  constexpr char INST_RELATIVE_CALL[] = "\xe8\xff\xff\xff\xff";
-  // jmp rel32
-  constexpr char INST_RELATIVE_JMP[] = "\xe9\xff\xff\xff\xff";
-  // lea rax, [rip + offset]
-  constexpr char INST_LEA_RAX_DEREF_RIP_PLUS_OFFSET[] = "\x48\x8d\x05\xff\xff\xff\xff";
-  // mov [rsp], rax
-  constexpr char INST_MOV_DEREF_RSP_RAX[] = "\x48\x89\x04\x24";
-  // ret
-  constexpr char INST_RET[] = "\xc3";
-
   ClearDataPage();
   InitializeCodePage(codepage_no);
 
@@ -329,10 +327,121 @@ void Executor::CreateSpeculativeTriggerTestrunCode(int codepage_no,
   }
   AddSerializeInstructionToCodePage(codepage_no);
 
+#if defined(RISCV)
+  //
+  // RISC-V Spectre-RSB implementation
+  //
+  // Pattern:
+  //   jal ra, _retp         ; pushes return address to RSB, jumps to _retp
+  //   <trigger_sequence>    ; executed speculatively (RSB predicts return here)
+  //   j _end                ; speculative jump to end (use 4-byte JAL x0)
+  // _retp:
+  //   auipc ra, 0           ; load PC into ra
+  //   addi ra, ra, <offset> ; add offset to reach _end
+  //   ret                   ; mispredicted return (RSB says go after jal)
+  // _end:
+  //   <measurement code>
+  //
 
+  // Instruction sizes:
+  // JAL rd, offset: 4 bytes
+  // AUIPC rd, imm: 4 bytes
+  // ADDI rd, rs1, imm: 4 bytes
+  // C.JR ra (ret): 2 bytes
+
+  constexpr size_t JAL_SIZE = 4;
+  constexpr size_t AUIPC_SIZE = 4;
+  constexpr size_t ADDI_SIZE = 4;
+  constexpr size_t RET_SIZE = 2;
+
+  // JAL offset: from JAL instruction to _retp
+  // _retp is after: JAL + trigger_sequence + J_END (another JAL x0)
+  size_t trigger_size = trigger_sequence.size();
+  int32_t jal_offset = static_cast<int32_t>(JAL_SIZE + trigger_size + JAL_SIZE);
+
+  // J_END offset: from J_END instruction to _end
+  // _end is after: AUIPC + ADDI + RET
+  int32_t j_end_offset = static_cast<int32_t>(AUIPC_SIZE + ADDI_SIZE + RET_SIZE);
+
+  // ADDI offset: from AUIPC instruction to _end
+  // _end is after: ADDI + RET
+  int32_t addi_offset = static_cast<int32_t>(ADDI_SIZE + RET_SIZE);
+
+  // Encode JAL rd, offset
+  // JAL format: imm[20|10:1|11|19:12] rd[4:0] opcode[6:0]
+  // opcode = 0x6f
+  auto encode_jal = [](int rd, int32_t imm) -> uint32_t {
+    uint32_t imm20 = (imm >> 20) & 0x1;
+    uint32_t imm10_1 = (imm >> 1) & 0x3ff;
+    uint32_t imm11 = (imm >> 11) & 0x1;
+    uint32_t imm19_12 = (imm >> 12) & 0xff;
+    return (imm20 << 31) | (imm10_1 << 21) | (imm11 << 20) |
+           (imm19_12 << 12) | (rd << 7) | 0x6f;
+  };
+
+  // Encode ADDI rd, rs1, imm
+  // ADDI format: imm[11:0] rs1[4:0] funct3[2:0] rd[4:0] opcode[6:0]
+  // funct3 = 0, opcode = 0x13
+  auto encode_addi = [](int rd, int rs1, int32_t imm) -> uint32_t {
+    return ((imm & 0xfff) << 20) | (rs1 << 15) | (0 << 12) | (rd << 7) | 0x13;
+  };
+
+  // Helper to convert uint32_t to byte array (little endian)
+  auto uint32_to_bytes = [](uint32_t val) -> byte_array {
+    byte_array bytes;
+    bytes.push_back(std::byte{static_cast<unsigned char>(val & 0xff)});
+    bytes.push_back(std::byte{static_cast<unsigned char>((val >> 8) & 0xff)});
+    bytes.push_back(std::byte{static_cast<unsigned char>((val >> 16) & 0xff)});
+    bytes.push_back(std::byte{static_cast<unsigned char>((val >> 24) & 0xff)});
+    return bytes;
+  };
+
+  // Generate the instructions
+  uint32_t jal_ra_instr = encode_jal(1, jal_offset);     // jal ra, _retp (rd=1 is ra)
+  uint32_t jal_x0_instr = encode_jal(0, j_end_offset);   // j _end (jal x0, offset)
+  uint32_t addi_instr = encode_addi(1, 1, addi_offset);  // addi ra, ra, offset
+
+  // AUIPC ra, 0 = 0x00000097
+  constexpr char INST_AUIPC_RA_0[] = "\x97\x00\x00\x00";
+
+  // RET (c.jr ra) = 0x8082
+  constexpr char INST_RET_RISCV[] = "\x82\x80";
+
+  // Emit JAL ra, _retp
+  AddInstructionToCodePage(codepage_no, uint32_to_bytes(jal_ra_instr));
+
+  // Speculation starts here - RSB predicts return to after JAL
+  AddInstructionToCodePage(codepage_no, trigger_sequence);
+
+  // J to _end (jal x0, offset) - still speculative
+  AddInstructionToCodePage(codepage_no, uint32_to_bytes(jal_x0_instr));
+
+  // _retp: Target of JAL
+  // AUIPC ra, 0
+  AddInstructionToCodePage(codepage_no, INST_AUIPC_RA_0, 4);
+
+  // ADDI ra, ra, offset
+  AddInstructionToCodePage(codepage_no, uint32_to_bytes(addi_instr));
+
+  // RET (mispredicted by RSB)
+  AddInstructionToCodePage(codepage_no, INST_RET_RISCV, 2);
+
+  // _end: Both speculation and architectural paths meet here
+
+#else
   //
-  // use spectre-RSB to speculatively execute the trigger
+  // x86-64 Spectre-RSB implementation
   //
+  // call rel32
+  constexpr char INST_RELATIVE_CALL[] = "\xe8\xff\xff\xff\xff";
+  // jmp rel32
+  constexpr char INST_RELATIVE_JMP[] = "\xe9\xff\xff\xff\xff";
+  // lea rax, [rip + offset]
+  constexpr char INST_LEA_RAX_DEREF_RIP_PLUS_OFFSET[] = "\x48\x8d\x05\xff\xff\xff\xff";
+  // mov [rsp], rax
+  constexpr char INST_MOV_DEREF_RSP_RAX[] = "\x48\x89\x04\x24";
+  // ret
+  constexpr char INST_RET[] = "\xc3";
 
   // note that for all following calculations sizeof has the additional '\0', hence the - 1
   // we use this to generate a call which can be misprecided; target is behind the speculated code
@@ -379,6 +488,8 @@ void Executor::CreateSpeculativeTriggerTestrunCode(int codepage_no,
   AddInstructionToCodePage(codepage_no, INST_RET, 1);
 
   // target of LEA_RIP_DISPLACEMENT (manipulated RET) and JMP_DISPLACEMENT
+#endif
+
   // serialize after trigger
   //page_idx = AddSerializeInstructionToCodePage(page_idx, codepage_no);
 
@@ -406,15 +517,29 @@ void Executor::ClearDataPage() {
 }
 
 void Executor::InitializeCodePage(int codepage_no) {
+  assert(codepage_no < static_cast<int>(execution_code_pages_.size()));
+
+#if defined(RISCV)
+  // RISC-V: c.nop is 2 bytes (0x0001), but we use 4-byte nop for alignment
+  // Fill with 4-byte NOPs (addi x0, x0, 0 = 0x00000013)
+  uint32_t* page = reinterpret_cast<uint32_t*>(execution_code_pages_[codepage_no]);
+  constexpr uint32_t INST_NOP_4BYTE = 0x00000013;  // addi x0, x0, 0
+  for (size_t i = 0; i < kPagesize / 4; i++) {
+    page[i] = INST_NOP_4BYTE;
+  }
+  // Add RET (c.jr ra = 0x8082) as last instruction
+  // Place it at the end, 2-byte aligned
+  constexpr uint16_t INST_RET = 0x8082;  // c.jr ra (compressed ret)
+  uint16_t* ret_loc = reinterpret_cast<uint16_t*>(execution_code_pages_[codepage_no] + kPagesize - 2);
+  *ret_loc = INST_RET;
+#else
   constexpr char INST_RET = '\xc3';
   constexpr char INST_NOP = '\x90';
-
-  assert(codepage_no < static_cast<int>(execution_code_pages_.size()));
   memset(execution_code_pages_[codepage_no], INST_NOP, kPagesize);
-
   // add RET as last instruction (even though AddEpilog adds a RET it could happen that a
   // jump skips it)
   execution_code_pages_[codepage_no][kPagesize - 1] = INST_RET;
+#endif
 
   // reset index to write
   code_pages_last_written_index_[codepage_no] = 0;
@@ -422,6 +547,59 @@ void Executor::InitializeCodePage(int codepage_no) {
 
 void Executor::AddProlog(int codepage_no) {
   // NOTE: everything in this function must be mirrored by AddEpilog
+
+#if defined(RISCV)
+  // RISC-V prolog for C910
+  // Save only registers we actually use: ra, s0 (frame pointer)
+  // Timing uses t3/t4 (caller-saved, no need to save)
+  // Generated instructions only use caller-saved registers (a0-a3, t0-t2)
+  // Stack frame: 16 bytes (2 regs * 8 bytes)
+
+  // addi sp, sp, -16
+  constexpr char INST_ADDI_SP_SP_MINUS16[] = "\x13\x01\x01\xff";  // addi sp, sp, -16
+  // sd ra, 0(sp)
+  constexpr char INST_SD_RA_0_SP[] = "\x06\xe0";
+  // sd s0, 8(sp)
+  constexpr char INST_SD_S0_8_SP[] = "\x22\xe4";
+  // mv s0, sp (save frame pointer)
+  constexpr char INST_MV_S0_SP[] = "\x0a\x84";
+
+  // Allocate stack frame
+  AddInstructionToCodePage(codepage_no, INST_ADDI_SP_SP_MINUS16, 4);
+
+  // Save callee-saved registers we use
+  AddInstructionToCodePage(codepage_no, INST_SD_RA_0_SP, 2);
+  AddInstructionToCodePage(codepage_no, INST_SD_S0_8_SP, 2);
+
+  // Save frame pointer
+  AddInstructionToCodePage(codepage_no, INST_MV_S0_SP, 2);
+
+  // Create additional stack space for instruction testing (2048 bytes max with addi)
+  // addi sp, sp, -2048
+  constexpr char INST_ADDI_SP_SP_MINUS2048[] = "\x13\x01\x01\x80";
+  AddInstructionToCodePage(codepage_no, INST_ADDI_SP_SP_MINUS2048, 4);
+
+  // Initialize registers a0-a3 and t0-t2 to point to memory locations (0x13370000)
+  // lui loads upper 20 bits, so lui rd, 0x13370 gives rd = 0x13370000
+  // This matches kMemoryBegin and allows load/store/atomic instructions to work
+  constexpr char INST_LUI_A0_0x13370[] = "\x37\x05\x37\x13";  // lui a0, 0x13370
+  constexpr char INST_LUI_A1_0x13370[] = "\xb7\x05\x37\x13";  // lui a1, 0x13370
+  constexpr char INST_LUI_A2_0x13370[] = "\x37\x06\x37\x13";  // lui a2, 0x13370
+  constexpr char INST_LUI_A3_0x13370[] = "\xb7\x06\x37\x13";  // lui a3, 0x13370
+  constexpr char INST_LUI_T0_0x13370[] = "\xb7\x02\x37\x13";  // lui t0, 0x13370
+  constexpr char INST_LUI_T1_0x13370[] = "\x37\x03\x37\x13";  // lui t1, 0x13370
+  constexpr char INST_LUI_T2_0x13370[] = "\xb7\x03\x37\x13";  // lui t2, 0x13370
+
+  AddInstructionToCodePage(codepage_no, INST_LUI_A0_0x13370, 4);
+  AddInstructionToCodePage(codepage_no, INST_LUI_A1_0x13370, 4);
+  AddInstructionToCodePage(codepage_no, INST_LUI_A2_0x13370, 4);
+  AddInstructionToCodePage(codepage_no, INST_LUI_A3_0x13370, 4);
+  AddInstructionToCodePage(codepage_no, INST_LUI_T0_0x13370, 4);
+  AddInstructionToCodePage(codepage_no, INST_LUI_T1_0x13370, 4);
+  AddInstructionToCodePage(codepage_no, INST_LUI_T2_0x13370, 4);
+
+#else
+  // x86-64 prolog
   constexpr char INST_PUSH_RBX_RSP_RBP[] = "\x53\x54\x55";
   constexpr char INST_PUSH_R12_R13_R14_R15[] = "\x41\x54\x41\x55\x41\x56\x41\x57";
   constexpr char INST_SUB_RSP_0x8[] = "\x48\x83\xec\x08";
@@ -484,10 +662,44 @@ void Executor::AddProlog(int codepage_no) {
   AddInstructionToCodePage(codepage_no, encoded_immediate);
 
   AddInstructionToCodePage(codepage_no, INST_MOVQ_XMM0_R8, 5);
+#endif
 }
 
 void Executor::AddEpilog(int codepage_no) {
   // NOTE: everything in this function must be mirrored by AddProlog
+
+#if defined(RISCV)
+  // RISC-V epilog for C910
+  // Restore only registers we saved: ra, s0
+  // Timing uses t3/t4 (caller-saved, no need to restore)
+  // mv sp, s0
+  constexpr char INST_MV_SP_S0[] = "\x22\x81";
+
+  // ld ra, 0(sp)
+  constexpr char INST_LD_RA_0_SP[] = "\x82\x60";
+  // ld s0, 8(sp)
+  constexpr char INST_LD_S0_8_SP[] = "\x22\x64";
+
+  // addi sp, sp, 16 (deallocate stack frame)
+  constexpr char INST_ADDI_SP_SP_16[] = "\x13\x01\x01\x01";  // addi sp, sp, 16
+  // ret (c.jr ra)
+  constexpr char INST_RET[] = "\x82\x80";
+
+  // Restore stack pointer from frame pointer
+  AddInstructionToCodePage(codepage_no, INST_MV_SP_S0, 2);
+
+  // Restore callee-saved registers
+  AddInstructionToCodePage(codepage_no, INST_LD_RA_0_SP, 2);
+  AddInstructionToCodePage(codepage_no, INST_LD_S0_8_SP, 2);
+
+  // Deallocate stack frame
+  AddInstructionToCodePage(codepage_no, INST_ADDI_SP_SP_16, 4);
+
+  // Return
+  AddInstructionToCodePage(codepage_no, INST_RET, 2);
+
+#else
+  // x86-64 epilog
   constexpr char INST_CLD[] = "\xfc";
   constexpr char INST_POP_R15_R14_R13_R12[] = "\x41\x5f\x41\x5e\x41\x5d\x41\x5c";
   constexpr char INST_POP_RBP_RSP_RBX[] = "\x5d\x5c\x5b";
@@ -516,15 +728,39 @@ void Executor::AddEpilog(int codepage_no) {
 
   // insert return
   AddInstructionToCodePage(codepage_no, INST_RET, 1);
+#endif
 }
 
 void Executor::AddSerializeInstructionToCodePage(int codepage_no) {
-  // insert CPUID to serialize instruction stream
+#if defined(RISCV)
+  // RISC-V: use fence to serialize instruction stream
+  // fence iorw, iorw
+  constexpr char INST_FENCE_IORW[] = "\x0f\x00\xf0\x0f";
+  AddInstructionToCodePage(codepage_no, INST_FENCE_IORW, 4);
+#else
+  // x86: insert CPUID to serialize instruction stream
   constexpr char INST_XOR_EAX_EAX_CPUID[] = "\x31\xc0\x0f\xa2";
   AddInstructionToCodePage(codepage_no, INST_XOR_EAX_EAX_CPUID, 4);
+#endif
 }
 
 void Executor::AddTimerStartToCodePage(int codepage_no) {
+#if defined(RISCV)
+  // RISC-V: fence + rdcycle for timing
+  // Use t3/t4 for timing - these are caller-saved registers (not used by tested instructions)
+  // t3 = x28, t4 = x29
+  // fence rw, rw
+  constexpr char INST_FENCE[] = "\x0f\x00\x30\x03";
+  // rdcycle t3 (save start time in t3)
+  // rdcycle is csrrs rd, cycle, x0; for t3 (x28) it's 0xc0002e73
+  constexpr char INST_RDCYCLE_T3[] = "\x73\x2e\x00\xc0";
+
+  AddInstructionToCodePage(codepage_no, INST_FENCE, 4);
+  AddInstructionToCodePage(codepage_no, INST_RDCYCLE_T3, 4);
+  AddInstructionToCodePage(codepage_no, INST_FENCE, 4);
+
+#else
+  // x86: mfence + cpuid + rdtsc/rdpru
   constexpr char INST_MFENCE[] = "\x0f\xae\xf0";
   constexpr char INST_XOR_EAX_EAX_CPUID[] = "\x31\xc0\x0f\xa2";
   // note that we can use R10 as it is caller-saved
@@ -541,10 +777,34 @@ void Executor::AddTimerStartToCodePage(int codepage_no) {
   AddInstructionToCodePage(codepage_no, INST_MOV_ECX_1_RDPRU, 8);
 #endif
   // move result to R10 s.t. we can use it later in AddTimerEndToCodePage
-  AddInstructionToCodePage(codepage_no, INST_MOV_R10_RAX,3);
+  AddInstructionToCodePage(codepage_no, INST_MOV_R10_RAX, 3);
+#endif
 }
 
 void Executor::AddTimerEndToCodePage(int codepage_no) {
+#if defined(RISCV)
+  // RISC-V: fence + rdcycle + sub for timing
+  // Use t3/t4 for timing - these are caller-saved registers (not used by tested instructions)
+  // t3 = x28, t4 = x29
+  // fence rw, rw
+  constexpr char INST_FENCE[] = "\x0f\x00\x30\x03";
+  // rdcycle t4 (get end time in t4)
+  // rdcycle is csrrs rd, cycle, x0; for t4 (x29) it's 0xc0002ef3
+  constexpr char INST_RDCYCLE_T4[] = "\xf3\x2e\x00\xc0";
+  // sub a0, t4, t3 (a0 = t4 - t3 = elapsed cycles)
+  // sub rd, rs1, rs2: opcode=0x33, funct3=0, funct7=0x20
+  // rd=a0(10), rs1=t4(29), rs2=t3(28)
+  // encoding: 0x41ce8533
+  constexpr char INST_SUB_A0_T4_T3[] = "\x33\x85\xce\x41";
+
+  AddInstructionToCodePage(codepage_no, INST_FENCE, 4);
+  AddInstructionToCodePage(codepage_no, INST_RDCYCLE_T4, 4);
+  AddInstructionToCodePage(codepage_no, INST_FENCE, 4);
+  // Calculate elapsed time: a0 = t4 - t3
+  AddInstructionToCodePage(codepage_no, INST_SUB_A0_T4_T3, 4);
+
+#else
+  // x86: rdtscp/rdpru + sub
   constexpr char INST_XOR_EAX_EAX_CPUID[] = "\x31\xc0\x0f\xa2";
   constexpr char INST_SUB_RAX_R10[] = "\x4c\x29\xd0";
   // note that we can use R11 as it is caller-saved
@@ -564,6 +824,7 @@ void Executor::AddTimerEndToCodePage(int codepage_no) {
   AddInstructionToCodePage(codepage_no, INST_SUB_RAX_R10, 3);
   AddInstructionToCodePage(codepage_no, INST_MOV_R11_RAX, 3);
   AddInstructionToCodePage(codepage_no, INST_XOR_EAX_EAX_CPUID, 4);
+#endif
 }
 
 void Executor::AddInstructionToCodePage(int codepage_no,
@@ -607,19 +868,42 @@ void Executor::AddInstructionToCodePage(int codepage_no,
 }
 
 void Executor::MakeTimerResultReturnValue(int codepage_no) {
+#if defined(RISCV)
+  // RISC-V: Result is already in a0 from AddTimerEndToCodePage (sub a0, t1, t0)
+  // Nothing to do - a0 is the return value register in RISC-V calling convention
+  (void)codepage_no;  // Suppress unused parameter warning
+#else
+  // x86: Move result from R11 to RAX (return value register)
   constexpr char MOV_RAX_R11[] = "\x4c\x89\xd8";
   assert(code_pages_last_written_index_[codepage_no] + 3 < kPagesize);
 
   AddInstructionToCodePage(codepage_no, MOV_RAX_R11, 3);
+#endif
 }
 
 byte_array Executor::CreateSequenceOfNOPs(size_t length) {
-  constexpr auto INST_NOP_AS_DECIMAL = static_cast<unsigned char>(0x90);
   byte_array nops;
+
+#if defined(RISCV)
+  // RISC-V: c.nop is 2 bytes (0x01, 0x00 in little-endian)
+  // Create NOPs to match or exceed the requested length
+  // Using 4-byte NOP (addi x0, x0, 0 = 0x00000013) for better alignment
+  constexpr unsigned char INST_NOP_4BYTE[] = {0x13, 0x00, 0x00, 0x00};
+  size_t nops_needed = (length + 3) / 4;  // Round up to 4-byte boundary
+  for (size_t i = 0; i < nops_needed; i++) {
+    for (size_t j = 0; j < 4; j++) {
+      nops.push_back(std::byte{INST_NOP_4BYTE[j]});
+    }
+  }
+#else
+  // x86: NOP is 1 byte (0x90)
+  constexpr auto INST_NOP_AS_DECIMAL = static_cast<unsigned char>(0x90);
   std::byte nop_byte{INST_NOP_AS_DECIMAL};
   for (size_t i = 0; i < length; i++) {
     nops.push_back(nop_byte);
   }
+#endif
+
   return nops;
 }
 
@@ -633,6 +917,7 @@ static int sigsegv_no = 0;
 static int sigfpe_no = 0;
 static int sigill_no = 0;
 static int sigtrap_no = 0;
+static int sigbus_no = 0;
 
 void Executor::PrintFaultCount() {
   std::cout << "=== Faultcounters of Executor ===" << std::endl
@@ -640,6 +925,7 @@ void Executor::PrintFaultCount() {
             << "\tSIGFPE: " << sigfpe_no << std::endl
             << "\tSIGILL: " << sigill_no << std::endl
             << "\tSIGTRAP: " << sigtrap_no << std::endl
+            << "\tSIGBUS: " << sigbus_no << std::endl
             << "=================================" << std::endl;
 }
 
@@ -654,6 +940,8 @@ void Executor::FaultHandler(int sig) {
     case SIGILL:sigill_no++;
       break;
     case SIGTRAP:sigtrap_no++;
+      break;
+    case SIGBUS:sigbus_no++;
       break;
     default:std::abort();
   }
@@ -685,13 +973,22 @@ int Executor::ExecuteCodePage(void* codepage, uint64_t* cycles_elapsed) {
 #if DEBUGMODE == 1
   // list of signals that we catch and throw as errors
   // (without DEBUGMODE the array is defined in the error case)
+#if defined(RISCV)
+  std::array<int, 5> signals_to_handle = {SIGSEGV, SIGILL, SIGFPE, SIGTRAP, SIGBUS};
+#else
   std::array<int, 4> signals_to_handle = {SIGSEGV, SIGILL, SIGFPE, SIGTRAP};
+#endif
   // register fault handler (if not in debugmode we do this in constructor/destructor as
   //    this has a huge impact on the runtime)
   RegisterFaultHandler<signals_to_handle.size()>(signals_to_handle);
 #endif
 
   if (!setjmp(fault_handler_jump_buf)) {
+#if defined(RISCV)
+    // RISC-V requires fence.i to synchronize instruction cache after modifying code
+    // Without this, the CPU may execute stale instructions from I-cache
+    asm volatile("fence.i" ::: "memory");
+#endif
     // jump to codepage
     uint64_t cycle_diff = ((uint64_t(*)()) codepage)();
     // set return argument
@@ -711,7 +1008,11 @@ int Executor::ExecuteCodePage(void* codepage, uint64_t* cycles_elapsed) {
 #if DEBUGMODE == 0
     // only allocate the array in case of an error to safe execution time
     // list of signals that we catch and throw as errors
+#if defined(RISCV)
+    std::array<int, 5> signals_to_handle = {SIGSEGV, SIGILL, SIGFPE, SIGTRAP, SIGBUS};
+#else
     std::array<int, 4> signals_to_handle = {SIGSEGV, SIGILL, SIGFPE, SIGTRAP};
+#endif
 #endif
     sigset_t signal_set;
     sigemptyset(&signal_set);

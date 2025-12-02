@@ -16,6 +16,7 @@
 #ifndef OSIRIS_SRC_EXECUTOR_H_
 #define OSIRIS_SRC_EXECUTOR_H_
 
+#include <array>
 #include <vector>
 
 #include "code_generator.h"

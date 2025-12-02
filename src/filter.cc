@@ -149,6 +149,7 @@ bool ResultFilter::FilterFunctionMeasurementTriggerExtensionPairs(int64_t line_n
 
 bool ResultFilter::FilterFunctionRemoveCacheResetSequence([[maybe_unused]] int64_t line_no,
                                                           const ResultLineData& result_line_data) {
+  // x86 cache flush instructions
   if (result_line_data.reset_sequence.find("CLFLUSH") != std::string::npos) {
     return true;
   }
@@ -157,6 +158,13 @@ bool ResultFilter::FilterFunctionRemoveCacheResetSequence([[maybe_unused]] int64
     return true;
   }
   if (result_line_data.reset_sequence.find("MASKMOV") != std::string::npos) {
+    return true;
+  }
+  // RISC-V T-Head C910 cache flush instructions
+  if (result_line_data.reset_sequence.find("DCACHE") != std::string::npos) {
+    return true;
+  }
+  if (result_line_data.reset_sequence.find("ICACHE") != std::string::npos) {
     return true;
   }
   return false;
@@ -164,37 +172,36 @@ bool ResultFilter::FilterFunctionRemoveCacheResetSequence([[maybe_unused]] int64
 
 bool ResultFilter::FilterFunctionRemoveAllCacheSequences([[maybe_unused]] int64_t line_no,
                                                          const ResultLineData& result_line_data) {
+  // Helper lambda to check if a sequence contains cache-related instructions
+  auto containsCacheInstruction = [](const std::string& seq) -> bool {
+    // x86 cache flush instructions
+    if (seq.find("CLFLUSH") != std::string::npos) {
+      return true;
+    }
+    if (seq.find("MOV") != std::string::npos &&
+        seq.find("NT") != std::string::npos) {
+      return true;
+    }
+    if (seq.find("MASKMOV") != std::string::npos) {
+      return true;
+    }
+    // RISC-V T-Head C910 cache flush instructions
+    if (seq.find("DCACHE") != std::string::npos) {
+      return true;
+    }
+    if (seq.find("ICACHE") != std::string::npos) {
+      return true;
+    }
+    return false;
+  };
 
-  if (result_line_data.measurement_sequence.find("CLFLUSH") != std::string::npos) {
+  if (containsCacheInstruction(result_line_data.measurement_sequence)) {
     return true;
   }
-  if (result_line_data.measurement_sequence.find("MOV") != std::string::npos &&
-      result_line_data.measurement_sequence.find("NT") != std::string::npos) {
+  if (containsCacheInstruction(result_line_data.trigger_sequence)) {
     return true;
   }
-  if (result_line_data.measurement_sequence.find("MASKMOV") != std::string::npos) {
-    return true;
-  }
-
-  if (result_line_data.trigger_sequence.find("CLFLUSH") != std::string::npos) {
-    return true;
-  }
-  if (result_line_data.trigger_sequence.find("MOV") != std::string::npos &&
-      result_line_data.trigger_sequence.find("NT") != std::string::npos) {
-    return true;
-  }
-  if (result_line_data.trigger_sequence.find("MASKMOV") != std::string::npos) {
-    return true;
-  }
-
-  if (result_line_data.reset_sequence.find("CLFLUSH") != std::string::npos) {
-    return true;
-  }
-  if (result_line_data.reset_sequence.find("MOV") != std::string::npos &&
-      result_line_data.reset_sequence.find("NT") != std::string::npos) {
-    return true;
-  }
-  if (result_line_data.reset_sequence.find("MASKMOV") != std::string::npos) {
+  if (containsCacheInstruction(result_line_data.reset_sequence)) {
     return true;
   }
   return false;

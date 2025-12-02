@@ -36,9 +36,9 @@ constexpr uint64_t kMemoryBegin = 0x13370000;
 constexpr uint64_t kMemoryEnd = 0x13371fff;
 
 ////
-/// Represents one x86 instruction
+/// Represents one instruction (architecture-independent)
 ///
-struct x86Instruction {
+struct Instruction {
   uint64_t instruction_uid;
   byte_array byte_representation;
   std::string assembly_code;
@@ -61,16 +61,16 @@ class CodeGenerator {
   /// Create instruction from instruction list
   /// \param instruction_idx instruction index
   /// \return corresponding instruction
-  x86Instruction CreateInstructionFromIndex(size_t instruction_idx);
+  Instruction CreateInstructionFromIndex(size_t instruction_idx);
 
   /// Create instruction from instruction UID
   /// \param instruction_idx instruction UID
   /// \return corresponding instruction
-  x86Instruction CreateInstructionFromUID(uint64_t instruction_uid);
+  Instruction CreateInstructionFromUID(uint64_t instruction_uid);
 
   /// Create random instruction
   /// \return random instruction
-  x86Instruction CreateRandomInstruction();
+  Instruction CreateRandomInstruction();
 
   /// Get number of Instructions that were loaded to the codegen
   /// \return no of instructions
@@ -86,7 +86,7 @@ class CodeGenerator {
   uint64_t GenerateInstructionUID(size_t instruction_idx);
   size_t InstructionUIDToInstructionIndex(uint64_t instruction_uid);
 
-  std::vector<x86Instruction> instruction_list_;
+  std::vector<Instruction> instruction_list_;
   std::default_random_engine rand_generator_;
   std::string instruction_file_sha256hash_;
 };

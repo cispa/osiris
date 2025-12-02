@@ -5,7 +5,7 @@ This repository contains the implementation of the Osiris framework discussed
 in the research paper "Osiris: Automated Discovery of Microarchitectural Side Channels" (USENIX Security'21). You can find the paper at the [USENIX website](https://www.usenix.org/system/files/sec21-weber.pdf).
 
 The framework is developed to find microarchitectural side channels in an automated manner.
-Currently the implementation supports only x86 processors.
+The implementation supports x86 (Intel/AMD) and RISC-V processors.
 
 ## Supported Platforms
 Osiris is developed and tested on Arch Linux and Ubuntu. 
@@ -24,9 +24,10 @@ Hence, we expect Osiris to work on other Linux distributions as well but we did 
 - Arch-Linux-package: `cmake`  
 - Ubuntu-package: `cmake`
 
-#### Capstone  
-- Arch-Linux-package: `capstone`  
+#### Capstone
+- Arch-Linux-package: `capstone`
 - Ubuntu-packages: `libcapstone-dev, libcapstone3`
+- RISC-V: Requires Capstone 5+ (build from source: https://github.com/capstone-engine/capstone)
 
 #### OpenSSL
 - Arch-Linux-package: `openssl`  
@@ -47,8 +48,11 @@ On Arch-Linux:
 pip install pwntools --user
 ```
 
+#### RISC-V Cross-Compiler (RISC-V only, for generating instructions)
+- `riscv64-elf-gcc` toolchain (provides `riscv64-elf-as`)
+
 ## Building
-Just install all listed dependencies and execute `./build.sh INTEL` or `./build.sh AMD` for Intel and AMD processors, respectively.
+Just install all listed dependencies and execute `./build.sh INTEL`, `./build.sh AMD`, or `./build.sh RISCV` for Intel, AMD, and RISC-V processors, respectively.
 
 ## Noise Reduction
 To get precise results Osiris relies on the operating system to reduce the noise of its

@@ -26,7 +26,7 @@
 
 namespace osiris {
 
-std::string x86Instruction::GetCSVRepresentation() const {
+std::string Instruction::GetCSVRepresentation() const {
   std::stringstream line;
   line << std::hex << instruction_uid;
   line << ";";
@@ -71,10 +71,12 @@ CodeGenerator::CodeGenerator(const std::string& instructions_filename) {
   while (std::getline(istream, line)) {
     std::vector<std::string> line_splitted = SplitString(line, ';');
     if (line_splitted.size() != 5) {
-      LOG_ERROR("Mismatch of line format in instruction file. Aborting!");
+      LOG_ERROR("Mismatch of line format in instruction file at line "
+                + std::to_string(instruction_idx + 2) + " (got "
+                + std::to_string(line_splitted.size()) + " fields): [" + line + "]. Aborting!");
       std::abort();
     }
-    x86Instruction instruction{
+    Instruction instruction{
         GenerateInstructionUID(instruction_idx),
         base64_decode(line_splitted[0]),
         line_splitted[1],
@@ -127,7 +129,7 @@ int CodeGenerator::GenerateRandomNumber(int min, int max) {
   return distribution(rand_generator_);
 }
 
-x86Instruction CodeGenerator::CreateInstructionFromIndex(uint64_t instruction_idx) {
+Instruction CodeGenerator::CreateInstructionFromIndex(uint64_t instruction_idx) {
   if (instruction_idx > instruction_list_.size()) {
     LOG_ERROR("Invalid instruction index");
     std::abort();
@@ -135,7 +137,7 @@ x86Instruction CodeGenerator::CreateInstructionFromIndex(uint64_t instruction_id
   return instruction_list_[instruction_idx];
 }
 
-x86Instruction CodeGenerator::CreateInstructionFromUID(uint64_t instruction_uid) {
+Instruction CodeGenerator::CreateInstructionFromUID(uint64_t instruction_uid) {
   size_t instruction_idx = InstructionUIDToInstructionIndex(instruction_uid);
   if (instruction_idx > instruction_list_.size()) {
     LOG_ERROR("Invalid instruction index");
@@ -144,7 +146,7 @@ x86Instruction CodeGenerator::CreateInstructionFromUID(uint64_t instruction_uid)
   return instruction_list_[instruction_idx];
 }
 
-x86Instruction CodeGenerator::CreateRandomInstruction() {
+Instruction CodeGenerator::CreateRandomInstruction() {
   size_t idx = GenerateRandomNumber(0, instruction_list_.size() - 1);
   LOG_DEBUG("Got random instruction on index " + std::to_string(idx));
   return CreateInstructionFromIndex(idx);

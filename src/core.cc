@@ -54,13 +54,13 @@ void Core::FindAndOutputTriggerpairsWithoutAssumptions(const std::string& output
 
   size_t max_instruction_no = code_generator_.GetNumberOfInstructions();
   for (size_t measurement_idx = 0; measurement_idx < max_instruction_no; measurement_idx++) {
-    x86Instruction measurement_sequence =
+    Instruction measurement_sequence =
         code_generator_.CreateInstructionFromIndex(measurement_idx);
     LOG_INFO("processing measurement " + std::to_string(measurement_idx) + "/"
                  + std::to_string(max_instruction_no - 1));
 
     for (size_t trigger_idx = 0; trigger_idx < max_instruction_no; trigger_idx++) {
-      x86Instruction trigger_sequence = code_generator_.CreateInstructionFromIndex(trigger_idx);
+      Instruction trigger_sequence = code_generator_.CreateInstructionFromIndex(trigger_idx);
       if (trigger_sequence.assembly_code == "busy-sleep" ||
           trigger_sequence.assembly_code == "short-busy-sleep" ||
           trigger_sequence.assembly_code == "sleep-syscall") {
@@ -68,7 +68,7 @@ void Core::FindAndOutputTriggerpairsWithoutAssumptions(const std::string& output
         continue;
       }
       for (size_t reset_idx = 0; reset_idx < max_instruction_no; reset_idx++) {
-        x86Instruction reset_sequence = code_generator_.CreateInstructionFromIndex(reset_idx);
+        Instruction reset_sequence = code_generator_.CreateInstructionFromIndex(reset_idx);
         // execute sleeps only 1 time
         int reset_executions_amount =
             reset_sequence.assembly_code == "busy-sleep" ||
@@ -132,7 +132,7 @@ void Core::FindAndOutputTriggerpairsWithTriggerEqualsMeasurement(
   output_csvfile << headerline << std::endl;
   size_t max_instruction_no = code_generator_.GetNumberOfInstructions();
   for (size_t trigger_idx = 0; trigger_idx < max_instruction_no; trigger_idx++) {
-    x86Instruction trigger_sequence = code_generator_.CreateInstructionFromIndex(trigger_idx);
+    Instruction trigger_sequence = code_generator_.CreateInstructionFromIndex(trigger_idx);
     std::stringstream output_stream;
     LOG_INFO("processing trigger " + std::to_string(trigger_idx) +
         " (" + trigger_sequence.assembly_code + ")");
@@ -143,7 +143,7 @@ void Core::FindAndOutputTriggerpairsWithTriggerEqualsMeasurement(
       continue;
     }
     for (size_t reset_idx = 0; reset_idx < max_instruction_no; reset_idx++) {
-      x86Instruction reset_sequence = code_generator_.CreateInstructionFromIndex(reset_idx);
+      Instruction reset_sequence = code_generator_.CreateInstructionFromIndex(reset_idx);
       // execute sleeps only 1 time
       int reset_executions_amount =
           reset_sequence.assembly_code == "busy-sleep" ||
@@ -203,7 +203,11 @@ void Core::FormatTriggerPairOutput(const std::string& output_folder,
 
   // initialize capstone
   csh capstone_handle;
+#if defined(RISCV)
+  if (cs_open(CS_ARCH_RISCV, CS_MODE_RISCV64, &capstone_handle) != CS_ERR_OK) {
+#else
   if (cs_open(CS_ARCH_X86, CS_MODE_64, &capstone_handle) != CS_ERR_OK) {
+#endif
     LOG_ERROR("Couldn't initialize Capstone! Aborting!");
     std::exit(1);
   }
@@ -324,7 +328,7 @@ void Core::OutputNonFaultingInstructions(const std::string& output_filename) {
 
   // write non-faulting instructions in original format
   for (size_t instruction_idx : non_faulting_instructions) {
-    x86Instruction instruction = code_generator_.CreateInstructionFromIndex(instruction_idx);
+    Instruction instruction = code_generator_.CreateInstructionFromIndex(instruction_idx);
 
     std::string line = base64_encode(instruction.byte_representation);
     line += ";";
@@ -345,7 +349,7 @@ std::vector<size_t> Core::FindNonFaultingInstructions() {
   std::vector<size_t> non_faulting_instruction_indexes;
   byte_array empty_sequence;
   for (size_t inst_idx = 0; inst_idx < code_generator_.GetNumberOfInstructions(); inst_idx++) {
-    x86Instruction measurement_sequence = code_generator_.CreateInstructionFromIndex(inst_idx);
+    Instruction measurement_sequence = code_generator_.CreateInstructionFromIndex(inst_idx);
     int64_t result;
     LOG_INFO("testing instruction " + measurement_sequence.assembly_code);
     int error = executor_.TestTriggerSequence(measurement_sequence.byte_representation,

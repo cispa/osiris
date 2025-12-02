@@ -31,8 +31,13 @@
 //
 // Constants
 //
+#if defined(RISCV)
+const std::string kInstructionFile("../riscv-instructions/instructions.b64");
+const std::string kInstructionFileCleaned("../riscv-instructions/instructions_cleaned.b64");
+#else
 const std::string kInstructionFile("../x86-instructions/instructions.b64");
 const std::string kInstructionFileCleaned("../x86-instructions/instructions_cleaned.b64");
+#endif
 
 const std::string kOutputCSVNoAssumptions("./measure_trigger_pairs.csv");
 
@@ -43,15 +48,11 @@ const std::string kOutputFolderFormattedTriggerEqualsMeasurement("./triggerpairs
 //
 // Validate Target Architecture Macros
 //
-#ifdef INTEL
-  #ifdef AMD
+#if defined(INTEL) + defined(AMD) + defined(RISCV) > 1
   static_assert(false, "Multiple target architectures defined! Aborting!");
-  #endif
 #endif
-#ifndef INTEL
-  #ifndef AMD
+#if !defined(INTEL) && !defined(AMD) && !defined(RISCV)
   static_assert(false, "No target architecture defined! Aborting!");
-  #endif
 #endif
 
 
@@ -112,9 +113,9 @@ void ConfirmResultsOfFuzzer(const std::string& input_file, const std::string& ou
     uint64_t trigger_uid = std::get<1>(elem);
     uint64_t reset_uid = std::get<2>(elem);
     line = std::get<3>(elem);
-    osiris::x86Instruction measurement = code_generator.CreateInstructionFromUID(measurement_uid);
-    osiris::x86Instruction trigger = code_generator.CreateInstructionFromUID(trigger_uid);
-    osiris::x86Instruction reset = code_generator.CreateInstructionFromUID(reset_uid);
+    osiris::Instruction measurement = code_generator.CreateInstructionFromUID(measurement_uid);
+    osiris::Instruction trigger = code_generator.CreateInstructionFromUID(trigger_uid);
+    osiris::Instruction reset = code_generator.CreateInstructionFromUID(reset_uid);
 
     if (trigger.assembly_code == "busy-sleep" || measurement.assembly_code == "busy-sleep") {
       // the sleep is only a valid reset sequence
@@ -252,6 +253,8 @@ int main(int argc, char* argv[]) {
     LOG_DEBUG("Osiris was compiled for Intel");
 #elif defined(AMD)
     LOG_DEBUG("Osiris was compiled for AMD");
+#elif defined(RISCV)
+    LOG_DEBUG("Osiris was compiled for RISC-V");
 #endif
   } else {
     osiris::SetLogLevel(osiris::INFO);

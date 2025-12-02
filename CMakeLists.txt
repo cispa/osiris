@@ -36,8 +36,11 @@ if (ARCH STREQUAL INTEL)
 elseif(ARCH STREQUAL AMD)
     message(STATUS "Compiling for AMD processor.")
     set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -DAMD")
+elseif(ARCH STREQUAL RISCV)
+    message(STATUS "Compiling for RISC-V processor.")
+    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -DRISCV")
 else()
-    message(WARNING "Illegal or missing value for target processor. Set '-DARCH=[INTEL|AMD]'. Defaulting to INTEL.")
+    message(WARNING "Illegal or missing value for target processor. Set '-DARCH=[INTEL|AMD|RISCV]'. Defaulting to INTEL.")
     set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -DINTEL")
 endif()
 
@@ -62,5 +65,12 @@ add_executable(osiris
 # dependencies
 find_package(OpenSSL REQUIRED)
 target_link_libraries(osiris OpenSSL::Crypto)
+
+# RISC-V needs Capstone 5+ for RISC-V disassembly support
+# Use LD_LIBRARY_PATH=/usr/local/lib at runtime to load the correct version
+if (ARCH STREQUAL RISCV)
+    target_include_directories(osiris PRIVATE /usr/local/include)
+endif()
 target_link_libraries(osiris capstone)
+
 target_link_libraries(osiris stdc++fs)  # GCC version < 9 needs this to support c++ filesystem lib

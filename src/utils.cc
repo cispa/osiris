@@ -192,6 +192,9 @@ std::string base64_encode(const byte_array& bytes_to_encode) {
   return ret;
 }
 
+// Suppress deprecation warnings for legacy OpenSSL SHA256 API
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
 std::string CalculateFileHashSHA256(const std::string& filename) {
   std::ifstream file_stream(filename);
   if (!file_stream.is_open()) {
@@ -225,5 +228,6 @@ std::string CalculateFileHashSHA256(const std::string& filename) {
   return ss.str();
 
 }
+#pragma GCC diagnostic pop
 
 }  // namespace osiris
